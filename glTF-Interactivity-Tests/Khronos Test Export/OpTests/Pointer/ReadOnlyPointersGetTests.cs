@@ -36,12 +36,7 @@ namespace Khronos_Test_Export
                     var nodeWithWeightsIndex = root.Nodes.IndexOf(nodeWithWeights);
                     return (nodeWithWeights.Weights.Count, $"/nodes/{nodeWithWeightsIndex}/weights.length");
                     
-                }), 
-            ("/meshes/[]/weights.length", (TestContext c) => 
-            {
-                var meshId = c.interactivityExportContext.Context.exporter.GetMeshId(blendShapeMesh);
-                return (meshId.Value.Weights.Count, $"/meshes/{meshId.Id}/weights.length"); 
-            }),
+                }),
             ("/nodes.length", (TestContext c) => (c.interactivityExportContext.Context.exporter.GetRoot().Nodes.Count, null)),
             ("/nodes/[]/camera", (TestContext c) =>
             {
@@ -124,7 +119,6 @@ namespace Khronos_Test_Export
         private List<UnityEngine.Object> objectsToDestroy = new List<UnityEngine.Object>();
 
         private static string BlendShapePrefabGUID = "052432051dcf00a43b1afd492c2e6511";
-        private static Mesh blendShapeMesh;
 
         private static string doubleSidedMaterialGUID = "5011c7566aa47e54187e060419a0cae6";
         private static Material doubleSidedMaterial;
@@ -191,7 +185,6 @@ namespace Khronos_Test_Export
             blendShapeMeshSMR.SetBlendShapeWeight(0, 0.5f);
             blendShapeMeshSMR.SetBlendShapeWeight(1, 0.4f);
             blendShapeObject.transform.localScale = Vector3.one * 0.0000001f;
-            blendShapeMesh = blendShapeMeshSMR.sharedMesh;
 
             // Second copy to force node/{0}/weights creation on export
             var blendShapeObject2 = UnityEngine.Object.Instantiate(blendShapeMeshPrefab, context.Root);

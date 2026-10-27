@@ -41,6 +41,9 @@ namespace Khronos_Test_Export
         
         private CheckBox meshAndNodeWeight0Value;
 
+        // Removed from the Object Model (KhronosGroup/glTF#2550): morph weights are only available on nodes
+        private CheckBox meshWeightLengthIsInvalid;
+        private CheckBox meshWeight0IsInvalid;
 
         private CheckBox setWeightAndReadBack;
 
@@ -127,6 +130,11 @@ namespace Khronos_Test_Export
             
             context.NewRow();
             setWeightAndReadBack = context.AddCheckBox("Set weight and read back");
+
+            // meshes/{}/weights pointers are not part of the Object Model anymore
+            context.NewRow();
+            meshWeightLengthIsInvalid = context.AddCheckBox("meshes/{}/weights.length from Mesh with Morph Targets (isValid == false)");
+            meshWeight0IsInvalid = context.AddCheckBox("meshes/{}/weights/0 from Mesh with Morph Targets (isValid == false)");
 
         }
 
@@ -226,6 +234,23 @@ namespace Khronos_Test_Export
            
             setWeightAndReadBack.SetupCheck(pGetWeight.ValueOut(Pointer_GetNode.IdValue), out var test12Flow, 0.9f, true);
             context.AddToCurrentEntrySequence(pSetWeight.FlowIn(), test12Flow);
+
+
+            var morphMeshIndex = context.interactivityExportContext.Context.exporter.GetMeshId(meshWithMorph.GetComponent<SkinnedMeshRenderer>().sharedMesh).Id;
+
+            context.NewEntryPoint("Get meshes/{}/weights.length - Removed from Object Model");
+            var pMeshWeightLength = nodeCreator.CreateNode<Pointer_GetNode>();
+            PointersHelper.SetupPointerTemplateAndTargetInput(pMeshWeightLength, PointersHelper.IdPointerMeshIndex, "/meshes/["+PointersHelper.IdPointerMeshIndex+"]/weights.length", GltfTypes.Int);
+            pMeshWeightLength.ValueIn(PointersHelper.IdPointerMeshIndex).SetValue(morphMeshIndex);
+            meshWeightLengthIsInvalid.SetupCheck(pMeshWeightLength.ValueOut(Pointer_GetNode.IdIsValid), out var test13Flow, false);
+            context.AddToCurrentEntrySequence(test13Flow);
+
+            context.NewEntryPoint("Get meshes/{}/weights/0 - Removed from Object Model");
+            var pMeshWeight0 = nodeCreator.CreateNode<Pointer_GetNode>();
+            PointersHelper.SetupPointerTemplateAndTargetInput(pMeshWeight0, PointersHelper.IdPointerMeshIndex, "/meshes/["+PointersHelper.IdPointerMeshIndex+"]/weights/0", GltfTypes.Float);
+            pMeshWeight0.ValueIn(PointersHelper.IdPointerMeshIndex).SetValue(morphMeshIndex);
+            meshWeight0IsInvalid.SetupCheck(pMeshWeight0.ValueOut(Pointer_GetNode.IdIsValid), out var test14Flow, false);
+            context.AddToCurrentEntrySequence(test14Flow);
         }
 
         public void Dispose()
