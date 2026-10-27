@@ -666,7 +666,7 @@ namespace Chess
             var remove = SetItem(pieceSquareList, captured, -1, out var removeOut);
 
             var unselectable = export.CreateNode<Pointer_SetNode>();
-            PointersHelper.AddPointerConfig(unselectable, PointersHelper.IdPointerSelectability, GltfTypes.Bool);
+            PointersHelper.AddPointerConfig(unselectable, PointersHelper.IdPointerSelectabilityByIndex, GltfTypes.Bool);
             PointersHelper.AddPointerTemplateValueInput(unselectable, PointersHelper.IdPointerNodeIndex);
             Bind(unselectable.ValueIn(PointersHelper.IdPointerNodeIndex), PieceNode(captured));
             unselectable.ValueIn(Pointer_SetNode.IdValue).SetValue(false);
