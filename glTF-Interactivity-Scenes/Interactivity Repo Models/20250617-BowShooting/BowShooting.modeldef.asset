@@ -11,18 +11,25 @@ MonoBehaviour:
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: 3f2a1c9d84be4a1d9c7e5b0f6a2d8e41, type: 3}
   m_Name: BowShooting.modeldef
-  m_EditorClassIdentifier:
+  m_EditorClassIdentifier: 
   scene: {fileID: 102900000, guid: f11f080b8c12440b18dbeab0f75f7f50, type: 3}
-  modelFolderName: 'BowShooting'
-  fileName: 'BowShooting'
-  label: 'Bow Shooting'
-  description: 'Click at first on the ground plane to lock the angle, click again to select the strengh.'
+  modelFolderName: BowShooting
+  fileName: BowShooting
+  label: Bow Shooting
+  description: 'Archery range with one push button whose label shows what it does:
+    "LOCK AIM" stops the swinging bow at the current angle, "SHOOT!" releases the
+    arrow at the current power, "WAIT..." while the arrow flies. Hit the target for
+    HIT!, the gold center for BULLSEYE!; the bow reloads by itself. A Needle flag
+    waves in the wind.'
   tags:
   - interactivity
   - showcase
   exportGlb: 1
   exportGltf: 1
   includeInIndex: 1
-  licenseInformation: 'Donated by Needle for glTF testing.'
-  licenseStatement: 'This model is licensed under a Creative Commons Attribution 4.0 International License.'
-  cachedScenePath: 'Packages/com.needle.gltf-interactivity-scenes/Interactivity Repo Models/20250617-BowShooting/BowShooting.unity'
+  source: 
+  licenseInformation: Donated by Needle for glTF testing.
+  licenseStatement: This model is licensed under a Creative Commons Attribution 4.0
+    International License.
+  cachedScenePath: Packages/com.needle.gltf-interactivity-scenes/Interactivity Repo
+    Models/20250617-BowShooting/BowShooting.unity
