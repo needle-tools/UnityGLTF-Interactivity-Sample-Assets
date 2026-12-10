@@ -5,8 +5,8 @@ Run headless (tested with Blender 4.5):
     blender --background --factory-startup --python build_towerdefense.py
     blender --background --factory-startup --python build_towerdefense.py -- --preview <out_dir>
 
-Outputs (relative to this script):
-    ../Models/TowerDefenseModels.glb - root nodes, all at the origin:
+Output (relative to this script): ../Models/TowerDefenseModels.glb, all models in one file (shared meshes, materials
+and textures are stored once), root nodes all at the origin:
         Map            - plateau with cliffs, painted road, trees/rocks, Portal (PortalSwirl), Keep
         Tile           - one buildable stone slab (the scene builder clones it for every free grid cell)
         TileHighlight  - HighlightOk (green) / HighlightBad (red), shown on the hovered tile
@@ -19,11 +19,15 @@ Outputs (relative to this script):
                          TopBar (Gold/Lives/Wave/Score + <Name>Digit<i>, digit 0 = rightmost, one material each),
                          BuildBar (CardArrow/CardCannon/CardFlame with <Card>Selected/<Card>Disabled),
                          SelectionPanel (ButtonUpgrade/ButtonSell, UpgradeCostDigit*, SellDigit*, Pip1..3On, UpgradeMax,
-                         UpgradeDisabled), NextWave (CountdownDigit*, ButtonSkip), GameOver (ButtonRestart)
-    ../Models/Runner.glb, Tank.glb, Cactus.glb ("Klaus the cactus") - enemies, looping "Walk" (Klaus hops):
-        <Name> / <Name>Turn (yaw) / <Name>Rig (animated) / <Name>Body, <Name>LegL ...
-               / <Name>HpBar / <Name>HpBack, <Name>HpFillPivot / <Name>HpFill (scale x = hp fraction)
-    TowerDefense.blend, textures/*.png
+                         UpgradeDisabled), NextWave (CountdownDigit*, ButtonSkip), GameOver (ButtonRestart),
+                         Tooltips (Tip*); all text is glyph quads on the font atlas (textures/font.png)
+        Runner, Tank, Cactus ("Klaus the cactus") - enemies, animations RunnerWalk / TankWalk / CactusWalk (Klaus hops):
+                         <Name> / <Name>Turn (yaw) / <Name>Rig (animated) / <Name>Body, <Name>LegL ...
+                                / <Name>HpBar / <Name>HpBack, <Name>HpFillPivot / <Name>HpFill (scale x = hp fraction)
+                                / <Name>Fire
+        NeedleFlag     - pole + cloth with morph targets, animation FlagWave
+    Animations target paths below the model's root node: the Unity scene builder gives each instance its own
+    Animation component above a copy of that node. Also written: TowerDefense.blend, textures/*.png
 
 Layout constants are given in UNITY coordinates (x right, y up, z away from the camera) and converted with U().
 Keep them in sync with Editor/TowerDefenseSceneBuilder.cs.
@@ -64,6 +68,7 @@ PATH_CELLS = [(-2, 6), (2, 6), (2, 1), (6, 1), (6, 6), (9, 6), (9, 2), (13, 2)]
 PLATEAU = (-14.6, 14.6, -8.4, 8.6)   # x0, x1, z0, z1 (top surface)
 FLAT = (-9.6, 9.6, -6.4, 6.4)        # build area (+ margin), always flat
 CLIFF = 4.0
+GROUND_STEP = 0.4                     # terrain grid spacing (approx.)
 TILE_TOP = 0.09
 FPS = 30
 
@@ -184,7 +189,7 @@ def smoothf(e0, e1, x):
 def tex_blotch(name, seed, cols, power=1.6, fine=0.3, n=512, nstr=0.0):
     v = noise(n, seed, power) * (1 - fine) + noise(n, seed + 7, 0.7) * fine
     img = save_image(name, ramp(v, cols))
-    nm = save_image(name + "_n", normal_from_height(v, nstr), True) if nstr else None
+    nm = save_image(name + "_n", normal_from_height(v, nstr * n / 512), True) if nstr else None
     return img, nm
 
 
@@ -196,11 +201,11 @@ def tex_wood(name, seed, cols, stretch=14, n=512, planks=0, nstr=6.0):
     v = np.clip(0.55 * g + 0.45 * rings ** 2.5, 0, 1)
     if planks:
         pu = (u * planks) % 1.0
-        seam = np.minimum(pu, 1 - pu) * n / planks
+        seam = np.minimum(pu, 1 - pu) * 512 / planks   # in 512 px units at any n
         v = v * np.clip(seam / 3.0, 0.25, 1.0)
         shade = np.floor(u * planks) % 3 * 0.06
         v = np.clip(v - shade, 0, 1)
-    return save_image(name, ramp(v, cols)), save_image(name + "_n", normal_from_height(v, nstr), True)
+    return save_image(name, ramp(v, cols)), save_image(name + "_n", normal_from_height(v, nstr * n / 512), True)
 
 
 def tex_bricks(name, seed, cols, mortar, rows=6, per_row=3, n=512, nstr=10.0, jitter=0.12):
@@ -212,7 +217,7 @@ def tex_bricks(name, seed, cols, mortar, rows=6, per_row=3, n=512, nstr=10.0, ji
     xs = x + (row % 2) * 0.5
     col = np.floor(xs).astype(int) % per_row
     fu, fv = xs % 1.0, y % 1.0
-    edge = np.minimum(np.minimum(fu, 1 - fu) * n / per_row, np.minimum(fv, 1 - fv) * n / rows)
+    edge = np.minimum(np.minimum(fu, 1 - fu) * 512 / per_row, np.minimum(fv, 1 - fv) * 512 / rows)   # 512 px units
     tint = rng.uniform(-jitter, jitter, (rows, per_row))[row, col]
     base = noise(n, seed + 3, 1.4) * 0.6 + noise(n, seed + 4, 0.8) * 0.4
     face = np.clip(0.5 + (base - 0.5) * 0.8 + tint, 0, 1)
@@ -221,7 +226,7 @@ def tex_bricks(name, seed, cols, mortar, rows=6, per_row=3, n=512, nstr=10.0, ji
     rgb = ramp(face, cols) * (0.55 + 0.45 * bevel[..., None])
     mrt = np.array(hexc(mortar))
     rgb = np.where((edge < 2.2)[..., None], mrt * (0.8 + 0.4 * base[..., None]), rgb)
-    return save_image(name, rgb), save_image(name + "_n", normal_from_height(h, nstr), True)
+    return save_image(name, rgb), save_image(name + "_n", normal_from_height(h, nstr * n / 512), True)
 
 
 def tex_shingles(name, seed, cols, rows=10, per_row=6, n=512):
@@ -237,10 +242,10 @@ def tex_shingles(name, seed, cols, rows=10, per_row=6, n=512):
     shade = np.clip((fv - curve) * 1.6, 0, 1)
     tint = rng.uniform(-0.12, 0.12, (rows, per_row))[row, col]
     v = np.clip(0.35 + 0.5 * shade + tint + (noise(n, seed + 1, 1.2) - 0.5) * 0.3, 0, 1)
-    gap = np.minimum(fu, 1 - fu) * n / per_row < 1.5
+    gap = np.minimum(fu, 1 - fu) * 512 / per_row < 1.5   # 512 px units
     v = np.where(gap, v * 0.4, v)
     v = np.where(fv < curve, v * 0.45, v)
-    return save_image(name, ramp(v, cols)), save_image(name + "_n", normal_from_height(v, 5.0), True)
+    return save_image(name, ramp(v, cols)), save_image(name + "_n", normal_from_height(v, 5.0 * n / 512), True)
 
 
 def tex_tile(n=256):
@@ -449,6 +454,9 @@ def glow(name, col, strength=1.0, alpha=1.0, double_sided=False):
     return make_mat(name, color=col, rough=0.5, emit=col, emit_strength=strength, alpha=alpha, double_sided=double_sided)
 
 
+TEX_SMALL = 256   # enemy and tower textures (iron, bronze, wood, planks, stone, roof_red, skins, leather, cactus)
+
+
 def build_materials():
     M = {}
     gr, grn = tex_ground()
@@ -457,21 +465,21 @@ def build_materials():
     M["rock"] = make_mat("Rock", tex=rk, normal=rkn, rough=0.85)
     so, son = tex_soil()
     M["soil"] = make_mat("Soil", tex=so, normal=son, rough=0.95, nstrength=0.9)   # cliff skirt under the plateau
-    sb, sbn = tex_bricks("stone_blocks", 121, stops("6f6a63", "938c80", "b5ad9c", "cfc6b2"), "3a352f", rows=8, per_row=3)
+    sb, sbn = tex_bricks("stone_blocks", 121, stops("6f6a63", "938c80", "b5ad9c", "cfc6b2"), "3a352f", rows=8, per_row=3, n=TEX_SMALL)
     M["stone"] = make_mat("StoneBlocks", tex=sb, normal=sbn, rough=0.8, nstrength=0.8)
-    ds, dsn = tex_bricks("stone_dark", 131, stops("2c2a30", "433f48", "5b5662"), "17151a", rows=7, per_row=3)
+    ds, dsn = tex_bricks("stone_dark", 131, stops("2c2a30", "433f48", "5b5662"), "17151a", rows=7, per_row=3, n=TEX_SMALL)
     M["stone_dark"] = make_mat("StoneDark", tex=ds, normal=dsn, rough=0.7, nstrength=0.8)
     tl, tln = tex_tile()
     M["tile"] = make_mat("TileStone", tex=tl, normal=tln, rough=0.8, nstrength=0.9)
-    wd, wdn = tex_wood("wood", 141, stops("4a2c17", "6e4526", "94653a", "b58a57"))
+    wd, wdn = tex_wood("wood", 141, stops("4a2c17", "6e4526", "94653a", "b58a57"), n=TEX_SMALL)
     M["wood"] = make_mat("Wood", tex=wd, normal=wdn, rough=0.7)
-    pl, pln = tex_wood("planks", 151, stops("3e2414", "5d391f", "83552f", "a1703f"), planks=4)
+    pl, pln = tex_wood("planks", 151, stops("3e2414", "5d391f", "83552f", "a1703f"), planks=4, n=TEX_SMALL)
     M["planks"] = make_mat("Planks", tex=pl, normal=pln, rough=0.75)
     bk, bkn = tex_wood("bark", 161, stops("2a1c12", "443022", "5f4734", "7a634e"), stretch=5)
     M["bark"] = make_mat("Bark", tex=bk, normal=bkn, rough=0.95)
     rb, rbn = tex_shingles("roof_blue", 171, stops("142a52", "1f4382", "3266b5", "5a8fd8"))
     M["roof_blue"] = make_mat("RoofBlue", tex=rb, normal=rbn, rough=0.55)
-    rr, rrn = tex_shingles("roof_red", 181, stops("4a1410", "7c2219", "a83a26", "d0623c"))
+    rr, rrn = tex_shingles("roof_red", 181, stops("4a1410", "7c2219", "a83a26", "d0623c"), n=TEX_SMALL)
     M["roof_red"] = make_mat("RoofRed", tex=rr, normal=rrn, rough=0.6)
     th, thn = tex_wood("thatch", 191, stops("6b5322", "94772f", "bf9c44", "dcc068"), stretch=30)
     M["thatch"] = make_mat("Thatch", tex=th, normal=thn, rough=0.95)
@@ -480,20 +488,20 @@ def build_materials():
                             ("pine", 221, ("14301f", "1f4a2c", "2f6339", "4a7f4a"))):
         img, _ = tex_blotch(key, seed, stops(*cols), power=1.3, fine=0.4)
         M[key] = make_mat(key.capitalize(), tex=img, rough=0.85)
-    mt, _ = tex_blotch("iron", 231, stops("2f3237", "4a4f56", "6c7279", "8d949b"), fine=0.5)
+    mt, _ = tex_blotch("iron", 231, stops("2f3237", "4a4f56", "6c7279", "8d949b"), fine=0.5, n=TEX_SMALL)
     M["iron"] = make_mat("Iron", tex=mt, rough=0.4, metal=0.85)
-    bz, _ = tex_blotch("bronze", 241, stops("5a3512", "8a5a22", "b8843a", "e0b25c"), fine=0.4)
+    bz, _ = tex_blotch("bronze", 241, stops("5a3512", "8a5a22", "b8843a", "e0b25c"), fine=0.4, n=TEX_SMALL)
     M["bronze"] = make_mat("Bronze", tex=bz, rough=0.35, metal=0.9)
     M["gold"] = make_mat("Gold", color="f2c14e", rough=0.25, metal=1.0, emit="6b4a10", emit_strength=0.3)
-    sg, sgn = tex_blotch("skin_green", 251, stops("3b5a1c", "5a8a2a", "7fb03c", "a5cf5a"), fine=0.35, nstr=3.0)
+    sg, sgn = tex_blotch("skin_green", 251, stops("3b5a1c", "5a8a2a", "7fb03c", "a5cf5a"), fine=0.35, nstr=3.0, n=TEX_SMALL)
     M["skin_green"] = make_mat("SkinGreen", tex=sg, normal=sgn, rough=0.6)
-    sk, skn = tex_blotch("skin_grey", 261, stops("3e4552", "59647a", "7685a0", "98a6bf"), fine=0.35, nstr=4.0)
+    sk, skn = tex_blotch("skin_grey", 261, stops("3e4552", "59647a", "7685a0", "98a6bf"), fine=0.35, nstr=4.0, n=TEX_SMALL)
     M["skin_grey"] = make_mat("SkinGrey", tex=sk, normal=skn, rough=0.65)
-    lt, ltn = tex_blotch("leather", 271, stops("2e1a0e", "4d2d17", "6e4424", "8e5d33"), fine=0.5, nstr=3.0)
+    lt, ltn = tex_blotch("leather", 271, stops("2e1a0e", "4d2d17", "6e4424", "8e5d33"), fine=0.5, nstr=3.0, n=TEX_SMALL)
     M["leather"] = make_mat("Leather", tex=lt, normal=ltn, rough=0.55)
     M["bone"] = make_mat("Bone", color="e8dcc0", rough=0.5)
     # Klaus the cactus
-    n = 512
+    n = TEX_SMALL
     u = (np.arange(n) + 0.5) / n
     ribs = 0.5 + 0.5 * np.cos(u * 2 * np.pi * 8)[None, :] ** 1
     v = np.clip(0.55 * ribs ** 0.6 + 0.45 * noise(n, 255, 1.2), 0, 1)
@@ -829,7 +837,7 @@ def disc_xy(r, seg=32):
 FONT = None
 
 
-def text_mesh(body, size=1.0, extrude=0.0, bevel=0.0, offset=0.0, align="CENTER"):
+def text_mesh(body, size=1.0, extrude=0.0, bevel=0.0, offset=0.0, align="CENTER", res=4, align_y="CENTER"):
     global FONT
     if FONT is None:
         FONT = bpy.data.fonts.load(FONT_PATH)
@@ -837,12 +845,12 @@ def text_mesh(body, size=1.0, extrude=0.0, bevel=0.0, offset=0.0, align="CENTER"
     cu.font = FONT
     cu.body = body
     cu.align_x = align
-    cu.align_y = "CENTER"
+    cu.align_y = align_y
     cu.size = size
     cu.extrude = extrude
     cu.bevel_depth = bevel
     cu.bevel_resolution = 1
-    cu.resolution_u = 4
+    cu.resolution_u = res
     cu.offset = offset
     ob = bpy.data.objects.new("tmp_text", cu)
     bpy.context.scene.collection.objects.link(ob)
@@ -853,7 +861,7 @@ def text_mesh(body, size=1.0, extrude=0.0, bevel=0.0, offset=0.0, align="CENTER"
     return me
 
 
-def text_outline(body, size, width, align="CENTER"):
+def text_outline(body, size, width, align="CENTER", res=3, align_y="CENTER"):
     """Even outline for text_mesh(body, size): a stroke of +-width along every glyph contour plus round-ish joins at the
     corners, drawn behind the fill. (The curve offset that was used before self-intersects at the serifs and corners,
     which left spikes and gaps.) Overlapping strokes are fine: one flat colour."""
@@ -864,9 +872,9 @@ def text_outline(body, size, width, align="CENTER"):
     cu.font = FONT
     cu.body = body
     cu.align_x = align
-    cu.align_y = "CENTER"
+    cu.align_y = align_y
     cu.size = size
-    cu.resolution_u = 3
+    cu.resolution_u = res
     cu.fill_mode = "NONE"   # contour edges only
     ob = bpy.data.objects.new("tmp_text", cu)
     bpy.context.scene.collection.objects.link(ob)
@@ -1009,6 +1017,161 @@ def render_digit_atlas():
 
 
 # ------------------------------------------------------------------------------------------
+# Font atlas (rendered in Blender): all HUD text is one textured quad per glyph (hud_text). The glyph rects are shelf
+# packed into FONT_W x FONT_H px at the largest scale that fits: white glyphs with a baked dark outline on a transparent
+# background. The text colour is the material's: HudFont_<hex> materials share the atlas, the Unity scene builder reads
+# the tint from the name.
+# ------------------------------------------------------------------------------------------
+FONT_CHARS = "".join(chr(c) for c in range(33, 127)) + "·→"   # printable ASCII, middle dot, arrow
+FONT_W, FONT_H = 1024, 512
+FONT_OUTLINE = 0.07     # baked outline width (em)
+FONT_MARGIN = 0.05      # clear border around each glyph rect (em): mip levels don't bleed into the neighbours
+GLYPHS = {}             # char -> (advance, quad rect (x0, y0, x1, y1) in em from the pen on the baseline, uv rect)
+FONT_SPACE = 0.25       # advance of " " (em), measured
+FONT_CAP = 0.65         # cap height (em), measured: hud_text centres the caps on its z
+FONT_IMG = None
+
+
+def render_font_atlas():
+    global FONT_SPACE, FONT_CAP, FONT_IMG
+    pad = FONT_OUTLINE + FONT_MARGIN
+
+    def ink(body):
+        me = text_mesh(body, size=1.0, align="LEFT", align_y="BOTTOM_BASELINE", res=2)
+        box = None
+        if me.vertices:
+            xs = [v.co.x for v in me.vertices]
+            ys = [v.co.y for v in me.vertices]
+            box = (min(xs), min(ys), max(xs), max(ys))
+        bpy.data.meshes.remove(me)
+        return box
+
+    rects = {}
+    for c in FONT_CHARS:
+        b = ink(c)
+        if b is None:
+            print(f"font: no glyph for {c!r}")
+            continue
+        # advance: the ink box of "cc" is one advance wider than the one of "c"
+        adv = (ink(c + c)[2] - ink(c + c)[0]) - (b[2] - b[0])
+        rects[c] = (adv, (b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad))
+    xx, xxs = ink("xx"), ink("x x")
+    FONT_SPACE = (xxs[2] - xxs[0]) - (xx[2] - xx[0])
+    FONT_CAP = ink("H")[3]
+    order = sorted(rects, key=lambda c: -(rects[c][1][3] - rects[c][1][1]))   # tallest first
+
+    def pack(ppem):
+        """Shelf packing at ppem px per em -> {char: lower left (px)} or None if it doesn't fit."""
+        out, x, y, shelf = {}, 0.0, 0.0, 0.0
+        for c in order:
+            x0, y0, x1, y1 = rects[c][1]
+            w, h = math.ceil((x1 - x0) * ppem), math.ceil((y1 - y0) * ppem)
+            if x + w > FONT_W:
+                x, y, shelf = 0.0, y + shelf, 0.0
+            if y + h > FONT_H:
+                return None
+            out[c] = (x, y)
+            x, shelf = x + w, max(shelf, h)
+        return out
+    lo, hi = 10.0, 400.0
+    for _ in range(30):
+        mid = (lo + hi) / 2
+        lo, hi = (mid, hi) if pack(mid) else (lo, mid)
+    ppem = lo
+    spots = pack(ppem)
+    W, H = FONT_W / ppem, FONT_H / ppem   # atlas size in em
+
+    scn = bpy.context.scene
+    white = glow("tmp_white", "ffffff", 1.0)
+    black = glow("tmp_black", "000000", 0.0)
+    objs = []
+    for c, (adv, (x0, y0, x1, y1)) in rects.items():
+        cx, cy = spots[c][0] / ppem, spots[c][1] / ppem   # packed lower left (em)
+        loc = (cx - x0, cy - y0)   # glyph rect's lower left on it
+        fill = text_mesh(c, size=1.0, align="LEFT", align_y="BOTTOM_BASELINE", res=8)
+        fill.materials.append(white)
+        bm = bmesh.new()
+        text_outline(c, 1.0, FONT_OUTLINE, align="LEFT", res=8, align_y="BOTTOM_BASELINE")(bm)
+        outline = bpy.data.meshes.new("tmp_outline")
+        bm.to_mesh(outline)
+        bm.free()
+        outline.materials.append(black)
+        for me, z in ((outline, 0.0), (fill, 0.01)):
+            ob = bpy.data.objects.new("glyph", me)
+            ob.location = (loc[0], loc[1], z)
+            scn.collection.objects.link(ob)
+            objs.append(ob)
+        GLYPHS[c] = (adv, (x0, y0, x1, y1), (cx / W, cy / H, (cx + x1 - x0) / W, (cy + y1 - y0) / H))
+    cam_data = bpy.data.cameras.new("FontCam")
+    cam_data.type = "ORTHO"
+    cam_data.ortho_scale = W
+    cam = bpy.data.objects.new("FontCam", cam_data)
+    cam.location = (W / 2, H / 2, 5)
+    scn.collection.objects.link(cam)
+    scn.camera = cam
+    for eng in ("BLENDER_EEVEE_NEXT", "BLENDER_EEVEE"):
+        try:
+            scn.render.engine = eng
+            break
+        except TypeError:
+            pass
+    scn.view_settings.view_transform = "Standard"
+    scn.render.resolution_x, scn.render.resolution_y = FONT_W, FONT_H
+    scn.render.resolution_percentage = 100
+    scn.render.film_transparent = True
+    world = bpy.data.worlds.new("FontWorld")
+    world.use_nodes = True
+    next(n for n in world.node_tree.nodes if n.type == "BACKGROUND").inputs["Strength"].default_value = 0.0
+    scn.world = world
+    path = os.path.join(TEX_DIR, "font.png")
+    os.makedirs(TEX_DIR, exist_ok=True)
+    scn.render.filepath = path
+    scn.render.image_settings.file_format = "PNG"
+    scn.render.image_settings.color_mode = "RGBA"
+    bpy.ops.render.render(write_still=True)
+    scn.render.film_transparent = False
+    scn.render.image_settings.color_mode = "RGB"
+    for o in objs:
+        me = o.data
+        bpy.data.objects.remove(o)
+        bpy.data.meshes.remove(me)
+    bpy.data.objects.remove(cam)
+    for m in (white, black):
+        bpy.data.materials.remove(m)
+    scn.world = None
+    scn.view_settings.view_transform = "AgX" if "AgX" in [i.identifier for i in bpy.types.ColorManagedViewSettings.bl_rna.properties["view_transform"].enum_items] else "Filmic"
+    FONT_IMG = bpy.data.images.load(path)
+    FONT_IMG.name = "font"
+    print(f"font atlas: {len(GLYPHS)} glyphs, {ppem:.1f} px per em")
+
+
+def font_text(body):
+    """body with the glyphs the atlas lacks replaced."""
+    for c, alt in (("→", "->"), ("·", ",")):
+        if c in body and c not in GLYPHS:
+            body = body.replace(c, alt)
+    return body
+
+
+def text_layout(body, size):
+    """-> (advance width, [(quad rect (x0, y0, x1, y1) from the start of the baseline, uv rect)]) at this size."""
+    pen, quads = 0.0, []
+    for c in font_text(body):
+        if c == " ":
+            pen += FONT_SPACE * size
+            continue
+        adv, (x0, y0, x1, y1), uv = GLYPHS[c]
+        quads.append(((pen + x0 * size, y0 * size, pen + x1 * size, y1 * size), uv))
+        pen += adv * size
+    return pen, quads
+
+
+def text_width(body, size):
+    """Width of hud_text(body, size), outline included."""
+    return text_layout(body, size)[0] + 2 * FONT_OUTLINE * size
+
+
+# ------------------------------------------------------------------------------------------
 # Map
 # ------------------------------------------------------------------------------------------
 def ground_h(x, z):
@@ -1026,16 +1189,17 @@ def ground_h(x, z):
 
 def build_terrain(M, coll, parent):
     x0, x1, z0, z1 = PLATEAU
-    step = 0.25
-    nx = int(round((x1 - x0) / step))
-    nz = int(round((z1 - z0) / step))
+    # ~0.4 grid (the hills are gentle, the road is in the texture); the steps fit the plateau exactly
+    nx = int(round((x1 - x0) / GROUND_STEP))
+    nz = int(round((z1 - z0) / GROUND_STEP))
+    sx, sz = (x1 - x0) / nx, (z1 - z0) / nz
     top = MB()
     bm = top.bm
     uvl = top.uv
     verts = [[None] * (nx + 1) for _ in range(nz + 1)]
     for j in range(nz + 1):
         for i in range(nx + 1):
-            ux, uz = x0 + i * step, z0 + j * step
+            ux, uz = x0 + i * sx, z0 + j * sz
             verts[j][i] = bm.verts.new(U(ux, ground_h(ux, uz), uz))
     for j in range(nz):
         for i in range(nx):
@@ -1059,7 +1223,7 @@ def build_terrain(M, coll, parent):
            [(i, nz) for i in range(nx, 0, -1)] + [(0, j) for j in range(nz, 0, -1)]
     pts = []
     for i, j in ring:
-        ux, uz = x0 + i * step, z0 + j * step
+        ux, uz = x0 + i * sx, z0 + j * sz
         o = (0, -1) if j == 0 and i < nx else (1, 0) if i == nx and j < nz else (0, 1) if j == nz and i > 0 else (-1, 0)
         if i in (0, nx) and j in (0, nz):   # corner: mitred, it moves along both sides' normals (no overlap / fold)
             o = (1 if i else -1, 1 if j else -1)
@@ -2128,6 +2292,26 @@ def swing(amp, length, phase=0.0):
 
 
 HP_HEIGHT = {"Runner": 1.32, "Tank": 2.05, "Cactus": 1.27}
+SHARED_MESHES = {}   # key -> mesh data used by several objects (exported once)
+
+
+def linked_object(name, me, coll, parent, location=(0, 0, 0)):
+    """A new object that shares the mesh data me (the glb stores the mesh once)."""
+    ob = bpy.data.objects.new(name, me)
+    coll.objects.link(ob)
+    ob.parent = parent
+    ob.location = location
+    return ob
+
+
+def shared_object(key, name, coll, parent, build, location=(0, 0, 0)):
+    """Object name with the mesh of this key: built by build() -> MB the first time, shared afterwards."""
+    if key in SHARED_MESHES:
+        return linked_object(name, SHARED_MESHES[key], coll, parent, location)
+    ob = build().build(name, coll, parent=parent, location=location)
+    ob.data.name = key
+    SHARED_MESHES[key] = ob.data
+    return ob
 
 
 def unit_skeleton(name, M):
@@ -2138,13 +2322,20 @@ def unit_skeleton(name, M):
     turn = empty(name + "Turn", coll, root)
     rig = empty(name + "Rig", coll, turn)
     hp = empty(name + "HpBar", coll, root, loc=(0, 0, HP_HEIGHT[name]))
-    mb = MB()
-    mb.add(box(0.74, 0.03, 0.11, bevel=0.01), M["hp_back"])
-    mb.build(name + "HpBack", coll, parent=hp)
+
+    def back():
+        mb = MB()
+        mb.add(box(0.74, 0.03, 0.11, bevel=0.01), M["hp_back"])
+        return mb
+
+    def fill():
+        mb = MB()
+        mb.add(box(0.68, 0.05, 0.07), M["hp_fill"], T(-0.34, 0, 0))
+        return mb
+    # the same two meshes for every enemy type
+    shared_object("HpBack", name + "HpBack", coll, hp, back)
     pivot = empty(name + "HpFillPivot", coll, hp, loc=(0.34, 0, 0))   # Unity x = -0.34 (left end)
-    mb = MB()
-    mb.add(box(0.68, 0.05, 0.07), M["hp_fill"], T(-0.34, 0, 0))
-    mb.build(name + "HpFill", coll, parent=pivot)
+    shared_object("HpFill", name + "HpFill", coll, pivot, fill)
     return coll, rig
 
 
@@ -2157,7 +2348,7 @@ def burn_fire(name, M, length):
     """<name>Fire: one light mesh (shown by the graph while the enemy burns). Tall orange tongues behind and beside the
     body lick up over the head and shoulders, short ones and yellow cores burn in front, plus a crown flame on the
     head, so the fire reads from the top-down game camera even on the small enemies. The fire does not turn with
-    the enemy: Blender +Y always faces the game camera. It flickers in the Walk loop (scale keys), so the walk
+    the enemy: Blender +Y always faces the game camera. It flickers in the <name>Walk loop (scale keys), so the walk
     animation that already plays animates it for free."""
     zb, r, top, head = BURN_FIRE[name]
     root = bpy.data.objects[name]
@@ -2224,7 +2415,7 @@ def burn_fire(name, M, length):
     steps = max(3, round(length / 4))
     zs = [0.0] + [rng.uniform(0.07, 0.15) * (1 if i % 2 else -1) for i in range(1, steps)] + [0.0]
     keys = [(length * i / steps, v) for i, v in enumerate(zs)]
-    anim_object(fire, "Walk", [("scale", 2, keys),
+    anim_object(fire, name + "Walk", [("scale", 2, keys),
                                ("scale", 0, [(f, -v * 0.5) for f, v in keys]),
                                ("scale", 1, [(f, -v * 0.4) for f, v in keys]),
                                ("rotation_euler", 2, swing(10, length))], length)
@@ -2247,10 +2438,10 @@ def build_runner(M):
         b.add(ico(0.035, 1), M["eye"], T(s * 0.065, -0.24, 0.82))
     b.add(prism([(-0.03, 0), (0.03, 0), (0.0, 0.16)], 0.12), M["leather"], T(0, -0.02, 0.92))   # mohawk tuft
     legs = {}
+    p = P["LegL"]   # both legs (LegR shares the mesh)
+    p.add(cyl(0.065, 0.05, -0.3, 0.0, seg=7), M["skin_green"], T(0, 0, 0))
+    p.add(box(0.11, 0.18, 0.07, bevel=0.02), M["leather"], T(0, -0.04, -0.32))
     for side, s in (("LegL", -1), ("LegR", 1)):
-        p = P[side]
-        p.add(cyl(0.065, 0.05, -0.3, 0.0, seg=7), M["skin_green"], T(0, 0, 0))
-        p.add(box(0.11, 0.18, 0.07, bevel=0.02), M["leather"], T(0, -0.04, -0.32))
         legs[side] = (s * 0.09, 0.0, 0.36)
     for side, s in (("ArmL", -1), ("ArmR", 1)):
         p = P[side]
@@ -2261,15 +2452,16 @@ def build_runner(M):
     P["ArmR"].add(cyl(0.035, 0.0, 0.0, 0.08, seg=4), M["iron"], T(0.03, -0.38, -0.3) @ R("X", 90))
     objs = {}
     objs["Body"] = P["body"].build(N + "Body", coll, parent=rig)
-    for k in ("LegL", "LegR", "ArmL", "ArmR"):
+    for k in ("LegL", "ArmL", "ArmR"):
         objs[k] = P[k].build(N + k, coll, parent=rig, location=legs[k])
+    objs["LegR"] = linked_object(N + "LegR", objs["LegL"].data, coll, rig, legs["LegR"])
     L = 16   # 0.53 s loop
-    anim_object(objs["LegL"], "Walk", [("rotation_euler", 0, swing(38, L))], L)
-    anim_object(objs["LegR"], "Walk", [("rotation_euler", 0, swing(-38, L))], L)
-    anim_object(objs["ArmL"], "Walk", [("rotation_euler", 0, swing(-30, L))], L)
-    anim_object(objs["ArmR"], "Walk", [("rotation_euler", 0, swing(30, L))], L)
+    anim_object(objs["LegL"], N + "Walk", [("rotation_euler", 0, swing(38, L))], L)
+    anim_object(objs["LegR"], N + "Walk", [("rotation_euler", 0, swing(-38, L))], L)
+    anim_object(objs["ArmL"], N + "Walk", [("rotation_euler", 0, swing(-30, L))], L)
+    anim_object(objs["ArmR"], N + "Walk", [("rotation_euler", 0, swing(30, L))], L)
     q = L / 4
-    anim_object(rig, "Walk", [("location", 2, [(0, 0.0), (q, 0.05), (2 * q, 0.0), (3 * q, 0.05), (L, 0.0)]),
+    anim_object(rig, N + "Walk", [("location", 2, [(0, 0.0), (q, 0.05), (2 * q, 0.0), (3 * q, 0.05), (L, 0.0)]),
                               ("rotation_euler", 1, swing(4, L))], L)
     burn_fire(N, M, L)
     return coll
@@ -2297,11 +2489,11 @@ def build_tank(M):
     for k in range(3):
         b.add(cyl(0.04, 0.0, 0.0, 0.12, seg=5), M["bone"], T(0, 0.33, 1.15 - k * 0.15) @ R("X", -70))
     joints = {}
+    p = P["LegL"]   # both legs (LegR shares the mesh)
+    p.add(cyl(0.15, 0.12, -0.45, 0.0, seg=8), M["skin_grey"])
+    p.add(uvsphere(0.11, 8, 6, zmin=0.0), M["iron"], T(0, -0.1, -0.25) @ R("X", 90))
+    p.add(box(0.24, 0.32, 0.12, bevel=0.03), M["leather"], T(0, -0.06, -0.5))
     for side, s in (("LegL", -1), ("LegR", 1)):
-        p = P[side]
-        p.add(cyl(0.15, 0.12, -0.45, 0.0, seg=8), M["skin_grey"])
-        p.add(uvsphere(0.11, 8, 6, zmin=0.0), M["iron"], T(0, -0.1, -0.25) @ R("X", 90))
-        p.add(box(0.24, 0.32, 0.12, bevel=0.03), M["leather"], T(0, -0.06, -0.5))
         joints[side] = (s * 0.2, 0.0, 0.56)
     for side, s in (("ArmL", -1), ("ArmR", 1)):
         p = P[side]
@@ -2315,15 +2507,16 @@ def build_tank(M):
         a = k * 72
         club.add(cyl(0.035, 0.0, 0.0, 0.12, seg=4), M["iron"], T(0.06, -0.5, -0.9) @ R("Y", a) @ R("X", 50) @ T(0, 0, 0.08))
     objs = {"Body": P["body"].build(N + "Body", coll, parent=rig)}
-    for k in ("LegL", "LegR", "ArmL", "ArmR"):
+    for k in ("LegL", "ArmL", "ArmR"):
         objs[k] = P[k].build(N + k, coll, parent=rig, location=joints[k])
+    objs["LegR"] = linked_object(N + "LegR", objs["LegL"].data, coll, rig, joints["LegR"])
     L = 30   # 1 s loop
-    anim_object(objs["LegL"], "Walk", [("rotation_euler", 0, swing(24, L))], L)
-    anim_object(objs["LegR"], "Walk", [("rotation_euler", 0, swing(-24, L))], L)
-    anim_object(objs["ArmL"], "Walk", [("rotation_euler", 0, swing(-16, L))], L)
-    anim_object(objs["ArmR"], "Walk", [("rotation_euler", 0, swing(14, L))], L)
+    anim_object(objs["LegL"], N + "Walk", [("rotation_euler", 0, swing(24, L))], L)
+    anim_object(objs["LegR"], N + "Walk", [("rotation_euler", 0, swing(-24, L))], L)
+    anim_object(objs["ArmL"], N + "Walk", [("rotation_euler", 0, swing(-16, L))], L)
+    anim_object(objs["ArmR"], N + "Walk", [("rotation_euler", 0, swing(14, L))], L)
     q = L / 4
-    anim_object(rig, "Walk", [("location", 2, [(0, 0.0), (q, 0.06), (2 * q, 0.0), (3 * q, 0.06), (L, 0.0)]),
+    anim_object(rig, N + "Walk", [("location", 2, [(0, 0.0), (q, 0.06), (2 * q, 0.0), (3 * q, 0.06), (L, 0.0)]),
                               ("rotation_euler", 1, swing(5, L))], L)
     burn_fire(N, M, L)
     return coll
@@ -2393,12 +2586,12 @@ def build_cactus(M):
     for k in ("ArmL", "ArmR"):
         objs[k] = P[k].build(N + k, coll, parent=rig, location=joints[k], angle=70)
     L = 18   # 0.6 s hop
-    anim_object(rig, "Walk", [("location", 2, [(0, 0.0), (L * 0.15, 0.0), (L * 0.5, 0.16), (L * 0.85, 0.0), (L, 0.0)]),
+    anim_object(rig, N + "Walk", [("location", 2, [(0, 0.0), (L * 0.15, 0.0), (L * 0.5, 0.16), (L * 0.85, 0.0), (L, 0.0)]),
                               ("scale", 2, [(0, -0.12), (L * 0.15, 0.0), (L * 0.5, 0.06), (L * 0.85, 0.0), (L, -0.12)]),
                               ("scale", 0, [(0, 0.08), (L * 0.15, 0.0), (L * 0.5, -0.03), (L * 0.85, 0.0), (L, 0.08)]),
                               ("scale", 1, [(0, 0.08), (L * 0.15, 0.0), (L * 0.5, -0.03), (L * 0.85, 0.0), (L, 0.08)])], L)
-    anim_object(objs["ArmL"], "Walk", [("rotation_euler", 1, swing(-20, L))], L)
-    anim_object(objs["ArmR"], "Walk", [("rotation_euler", 1, swing(-20, L))], L)
+    anim_object(objs["ArmL"], N + "Walk", [("rotation_euler", 1, swing(-20, L))], L)
+    anim_object(objs["ArmR"], N + "Walk", [("rotation_euler", 1, swing(-20, L))], L)
     burn_fire(N, M, L)
     return coll
 
@@ -2438,18 +2631,41 @@ def digit_mat(M, name):
     return m
 
 
+def font_mat(M, fill):
+    """Material of the font atlas for the text colour M[fill] (a HUD palette key): HudFont_<hex>. Blender shows the
+    atlas untinted; the Unity scene builder makes it unlit, alpha blended and tinted with the hex of the name."""
+    col = M[fill]
+    key = "font_" + col
+    if key not in M:
+        m = make_mat("HudFont_" + col, tex=FONT_IMG, rough=1.0)   # no emission: the glb would get the atlas twice
+        nt = m.node_tree
+        t = next(n for n in nt.nodes if n.type == "TEX_IMAGE")
+        nt.links.new(t.outputs["Alpha"], next(n for n in nt.nodes if n.type == "BSDF_PRINCIPLED").inputs["Alpha"])
+        try:
+            m.surface_render_method = "BLENDED"
+        except AttributeError:
+            m.blend_method = "BLEND"
+        M[key] = m
+    return M[key]
+
+
 def hud_text(mb, M, body, size, x, z, y=-0.012, fill="hud_text", align="CENTER", max_w=None):
-    """Outlined text, fill face at y (outline just behind). max_w: shrink the size until the text fits."""
-    me_fill = text_mesh(body, size=size, align=align)
-    if max_w and me_fill.vertices:
-        xs = [v.co.x for v in me_fill.vertices]
-        tw = (max(xs) - min(xs)) * 1.12   # + outline
-        if tw > max_w:
-            bpy.data.meshes.remove(me_fill)
-            size *= max_w / tw
-            me_fill = text_mesh(body, size=size, align=align)
-    mb.add(text_outline(body, size, size * 0.06, align=align), M["hud_outline"], T(x, y + 0.002, z) @ R("X", 90), uv=None)
-    mb.add(from_mesh(me_fill), M[fill], T(x, y, z) @ R("X", 90), uv=None)
+    """Outlined text at (x, y, z): one quad per glyph of the font atlas (outline baked in), the caps centred on z.
+    fill: text colour (HUD palette key). max_w: shrink the size until the text fits."""
+    if max_w and text_width(body, size) > max_w:
+        size *= max_w / text_width(body, size)
+    w, quads = text_layout(body, size)
+    x0 = x - (w / 2 if align == "CENTER" else w if align == "RIGHT" else 0.0)
+    zb = z - FONT_CAP * size / 2   # baseline
+    uvl = mb.uv
+
+    def f(bm):
+        for (a, b, c, d), (u0, v0, u1, v1) in quads:
+            face = bm.faces.new([bm.verts.new((x0 + a, 0.0, zb + b)), bm.verts.new((x0 + c, 0.0, zb + b)),
+                                 bm.verts.new((x0 + c, 0.0, zb + d)), bm.verts.new((x0 + a, 0.0, zb + d))])
+            for l, uv in zip(face.loops, ((u0, v0), (u1, v0), (u1, v1), (u0, v1))):
+                l[uvl].uv = uv
+    mb.add(f, font_mat(M, fill), T(0, y, 0), uv=None)
 
 
 def hud_panel(mb, M, w, h, x, z, mat="hud_wood", border="gold", bw=0.018, y=0.0, rivets=False, chamfer=None, uvs=2.0):
@@ -2568,6 +2784,12 @@ CARD_XS = (-1.13, -0.84, -0.55)
 TOWER_COSTS = (50, 100, 80)
 CARD_MAX = (8, 6, 6)    # towers per kind shown as "count / max" on the cards; must match TD.TowerPool in TowerDefenseSceneBuilder.cs
 CNT_S, CNT_W = 0.42, 0.082   # card counter: digit scale and window width (top-right corner of the card)
+# tower stats quoted in the tooltips; keep in sync with TD in TowerDefenseSceneBuilder.cs. Per level: ARROW_RATE
+# (TD.ArrowRate), CANNON_DAMAGE (TD.CannonDamage), FLAME_RANGE (TD.FlameRange)
+ARROW_RATE, CANNON_DAMAGE, FLAME_RANGE = (0.6, 0.45, 0.32), (30, 50, 80), (2.5, 3.2, 4.0)
+ARROW_DAMAGE, ARROW_RANGE = 12, 4.5
+CANNON_RATE, CANNON_RANGE, CANNON_SPLASH = 1.8, 4.0, 1.5
+FLAME_RATE, FLAME_DAMAGE = 0.3, 4
 HUD_METALS = {   # frame material keys: (lit bevel, face, shaded bevel)
     "gold": ("hud_gold_light", "hud_gold", "hud_gold_dark"),
     "red": ("hud_red_light", "hud_red", "hud_red_dark"),
@@ -2668,8 +2890,10 @@ def build_hud(M, digits_img):
              ("Score", lambda mb, M, x, z: star_icon(mb, M, x, z, 0.9), 6))
     gap = (2.64 - sum(stat_w(n) for _, _, n in stats)) / (len(stats) - 1)
     x = -1.32
+    stat_x = {}   # plate centres, for the tooltips below them
     for name, icon, n in stats:
         stat_group(coll, top, M, name, icon, x, n)
+        stat_x[name] = x + stat_w(n) / 2
         x += stat_w(n) + gap
 
     # bottom-left build bar with the tower cards
@@ -2803,8 +3027,104 @@ def build_hud(M, digits_img):
     hud_panel(mb, M, 0.44, 0.14, 0, 0, bw=0.016)
     hud_text(mb, M, "RESTART", 0.06, 0, 0.0, y=-0.008, max_w=0.36)
     mb.build("ButtonRestartFrame", coll, parent=rs)
+
+    build_tooltips(coll, root, M, stat_x, bar_x=-0.84, sel_x=0.24, nw_x=1.10, nw_h=NW_H)
     HUD_PALETTE.save()
     return coll
+
+
+# Tooltips (hidden; the GameManager shows one while its HUD element is hovered). The names and their order are the
+# tooltip indices in TD.TipNames (TowerDefenseSceneBuilder.cs): keep both in sync.
+TIP_TITLE, TIP_TEXT = 0.054, 0.04      # text sizes
+TIP_BW, TIP_PAD, TIP_GAP = 0.012, 0.026, 0.014   # frame, padding inside it, distance to the hovered element
+TIP_Y = -0.03                         # in front of every other HUD plate
+TIP_X = 1.32                          # tooltips stay within x +-TIP_X
+
+
+def tip_line(line):
+    """A tooltip line: text, or (text, colour key)."""
+    return (line, "hud_text") if isinstance(line, str) else line
+
+
+def tip_size(title, lines):
+    w = max([text_width(title, TIP_TITLE)] + [text_width(tip_line(l)[0], TIP_TEXT) for l in lines]) + 2 * (TIP_BW + TIP_PAD)
+    h = 2 * (TIP_BW + TIP_PAD) + TIP_TITLE * 1.15 + 0.012 + len(lines) * TIP_TEXT * 1.35
+    return w, h
+
+
+def tooltip(coll, parent, M, name, title, lines, x, z_edge, w, below):
+    """Framed wood plate: gold title, a thin rule, text lines (left aligned; cream, stats gold). Centred at x (kept inside
+    +-TIP_X); its top edge at z_edge when below, else its bottom edge."""
+    _, h = tip_size(title, lines)
+    x = min(max(x, -TIP_X + w / 2), TIP_X - w / 2)
+    tip = empty(name, coll, parent, loc=(x, 0, z_edge - h / 2 if below else z_edge + h / 2))
+    mb = MB()
+    hud_panel(mb, M, w, h, 0, 0, bw=TIP_BW, y=TIP_Y)
+    left, right = -w / 2 + TIP_BW + TIP_PAD, w / 2 - TIP_BW - TIP_PAD
+    z = h / 2 - TIP_BW - TIP_PAD - TIP_TITLE * 0.55
+    hud_text(mb, M, title, TIP_TITLE, left, z, y=TIP_Y - 0.008, fill="hud_gold", align="LEFT", max_w=right - left)
+    z -= TIP_TITLE * 0.6 + 0.006
+    mb.add(hud_poly([(left, z - 0.002), (right, z - 0.002), (right, z + 0.002), (left, z + 0.002)]), M["hud_gold_dark"],
+           T(0, TIP_Y - 0.006, 0), uv=None)
+    z -= 0.006 + TIP_TEXT * 0.7
+    for line in lines:
+        text, fill = tip_line(line)
+        hud_text(mb, M, text, TIP_TEXT, left, z, y=TIP_Y - 0.008, fill=fill, align="LEFT", max_w=right - left)
+        z -= TIP_TEXT * 1.35
+    mb.build(name + "Panel", coll, parent=tip)
+    return tip
+
+
+def build_tooltips(coll, root, M, stat_x, bar_x, sel_x, nw_x, nw_h):
+    group = empty("Tooltips", coll, root)
+    bottom_edge = HUD_BOTTOM_Y + BAR_H / 2 + TIP_GAP
+    top_edge = HUD_TOP_Y - STAT_H / 2 - TIP_GAP
+    def stat(text):
+        return text, "hud_gold"
+    upgrades = []
+    for what, verb, label, values, fmt in (("Arrow", "Shoots faster.", "Fires every", ARROW_RATE, "{:.2f} s"),
+                                           ("Cannon", "Hits harder.", "Damage", CANNON_DAMAGE, "{}"),
+                                           ("Flame", "Reaches further.", "Range", FLAME_RANGE, "{:.1f}")):
+        for level in (2, 3):
+            upgrades.append((f"TipUpgrade{what}{level}", f"UPGRADE TO LEVEL {level}",
+                             [verb, stat(f"{label} {fmt.format(values[level - 2])} \u2192 {fmt.format(values[level - 1])}")]))
+    # (name, title, lines, place: stats = below its stat plate, cards / upgrade / skip = above the build bar /
+    # the selection panel / the countdown); order = TD.TipNames
+    tips = [
+        ("TipGold", "GOLD", ["Pays for building and upgrading towers.", "Earned for kills and cleared waves."], "stats"),
+        ("TipLives", "LIVES", ["Every enemy that reaches the keep", "costs lives. At zero the game is over."], "stats"),
+        ("TipWave", "WAVE", ["The current wave. Every wave brings", "more enemies, and they get tougher."], "stats"),
+        ("TipScore", "SCORE", ["Points for every kill and cleared wave.", "Later waves are worth more."], "stats"),
+        ("TipArrow", "ARROW TOWER", ["Quick arrows at one enemy at a time.", "Armor blocks part of their damage.",
+                                     stat(f"Damage {ARROW_DAMAGE} per arrow"),
+                                     stat(f"Fires every {ARROW_RATE[0]:.2f} s \u00b7 Range {ARROW_RANGE:.1f}"),
+                                     "Upgrades: shoots faster."], "cards"),
+        ("TipCannon", "CANNON TOWER", ["Heavy shells hit every enemy near", "the impact. Ignores armor.",
+                                       stat(f"Damage {CANNON_DAMAGE[0]} \u00b7 Splash radius {CANNON_SPLASH:.1f}"),
+                                       stat(f"Fires every {CANNON_RATE:.2f} s \u00b7 Range {CANNON_RANGE:.1f}"),
+                                       "Upgrades: more damage."], "cards"),
+        ("TipFlame", "FLAME TOWER", ["Burns all enemies around it at once.", "Ignores armor.",
+                                     stat(f"Damage {FLAME_DAMAGE} to each enemy in range"),
+                                     stat(f"Fires every {FLAME_RATE:.2f} s \u00b7 Range {FLAME_RANGE[0]:.1f}"),
+                                     "Upgrades: longer range."], "cards"),
+    ] + [(n, t, l, "upgrade") for n, t, l in upgrades] + [
+        ("TipUpgradeMax", "FULLY UPGRADED", ["This tower is at its highest level."], "upgrade"),
+        ("TipSell", "SELL TOWER", ["Removes the tower and gives back", "half of the gold spent on it."], "upgrade"),
+        ("TipSkip", "SKIP", ["Starts the next wave right away.", "The seconds left are paid out as gold."], "skip"),
+    ]
+    widths = {}
+    for _, title, lines, grp in tips:   # one width per group: tooltips at the same place line up
+        widths[grp] = max(widths.get(grp, 0.0), tip_size(title, lines)[0])
+    for name, title, lines, grp in tips:
+        if grp == "stats":
+            x, edge, below = stat_x[name[3:]], top_edge, True
+        elif grp == "cards":
+            x, edge, below = bar_x, bottom_edge, False
+        elif grp == "upgrade":
+            x, edge, below = sel_x, bottom_edge, False
+        else:
+            x, edge, below = nw_x, HUD_BOTTOM_Y + nw_h / 2 + TIP_GAP, False
+        tooltip(coll, group, M, name, title, lines, x, edge, widths[grp], below)
 
 
 # ------------------------------------------------------------------------------------------
@@ -2931,6 +3251,7 @@ def main():
     scn.render.fps = FPS
     random.seed(1)
     digits = render_digit_atlas()
+    render_font_atlas()
     M = build_materials()
     colls = {}
     colls["Map"] = build_map(M)
@@ -2944,11 +3265,9 @@ def main():
     colls["Cactus"] = build_cactus(M)
     colls["NeedleFlag"] = build_needle_flag(M)
 
-    export([c for k, c in colls.items() if k not in ("Runner", "Tank", "Cactus", "NeedleFlag")], "TowerDefenseModels.glb")
-    export([colls["NeedleFlag"]], "NeedleFlag.glb", animations=True)
-    export([colls["Cactus"]], "Cactus.glb", animations=True)
-    export([colls["Runner"]], "Runner.glb", animations=True)
-    export([colls["Tank"]], "Tank.glb", animations=True)
+    # one file: meshes, materials and textures shared between the models are stored once (and the Unity importer can
+    # deduplicate the rest). Animations: one per NLA track name (RunnerWalk, TankWalk, CactusWalk, FlagWave).
+    export(list(colls.values()), "TowerDefenseModels.glb", animations=True)
     bpy.ops.wm.save_as_mainfile(filepath=BLEND_PATH, compress=True)
 
     if PREVIEW_DIR and FOCUS:
@@ -3006,7 +3325,19 @@ def main():
         render(scn, os.path.join(PREVIEW_DIR, "klaus.png"), (-1.1, -401.6, 0.55), (85, 0, 0), fov=30, res=(600, 600))
         # HUD (front = -Y)
         place(scn, colls["Hud"], (0, -500, 0))
+        tips = list(bpy.data.objects["Tooltips"].children)
+        for t in tips:   # hidden in the game until hovered
+            for o in [t] + list(t.children):
+                o.hide_render = True
         render(scn, os.path.join(PREVIEW_DIR, "hud.png"), (0, -505, 0), (90, 0, 0), res=(1600, 900), ortho=2.0)
+        # tooltips share their places: one render per set that does not overlap
+        for k, shown in enumerate((("TipGold", "TipWave", "TipArrow", "TipUpgradeArrow2", "TipSkip"),
+                                   ("TipLives", "TipScore", "TipCannon", "TipUpgradeMax"),
+                                   ("TipFlame", "TipUpgradeFlame3"), ("TipSell",))):
+            for t in tips:
+                for o in [t] + list(t.children):
+                    o.hide_render = t.name not in shown
+            render(scn, os.path.join(PREVIEW_DIR, f"hud_tips{k}.png"), (0, -505, 0), (90, 0, 0), res=(1600, 900), ortho=2.0)
 
 
 main()

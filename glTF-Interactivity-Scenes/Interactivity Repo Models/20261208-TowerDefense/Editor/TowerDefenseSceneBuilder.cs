@@ -91,6 +91,17 @@ namespace TowerDefense.Editor
         public const float BurnTime = 0.7f;
         public const float ArrowTopHeight = 2.0f, CannonTopHeight = 1.4f;
 
+        // HUD tooltips (children of Hud/Tooltips in this order, built by build_tooltips in Models~/build_towerdefense.py):
+        // stat plates, tower cards, upgrade (per tower kind, to level 2 / 3, then fully upgraded), sell, skip
+        public static readonly string[] StatNames = { "Gold", "Lives", "Wave", "Score" };
+        public static readonly string[] TipNames =
+        {
+            "TipGold", "TipLives", "TipWave", "TipScore", "TipArrow", "TipCannon", "TipFlame",
+            "TipUpgradeArrow2", "TipUpgradeArrow3", "TipUpgradeCannon2", "TipUpgradeCannon3", "TipUpgradeFlame2", "TipUpgradeFlame3",
+            "TipUpgradeMax", "TipSell", "TipSkip",
+        };
+        public const int TipStats = 0, TipCards = 4, TipUpgrade = 7, TipUpgradeMax = 13, TipSell = 14, TipSkip = 15;
+
         // portal swirls spin around their local x axis (the disc normal), degrees per second
         public const float SwirlSpeed = 70f, SwirlFrontSpeed = -110f;
         // animated Needle flags (NeedleFlag.glb) on the keep: pole base position (Unity) and yaw.
@@ -101,7 +112,9 @@ namespace TowerDefense.Editor
             (new Vector3(10.7f, 4.7f, -0.15f), 42f),    // gate tower, back
             (new Vector3(12.75f, 5.5f, -1.7f), 42f),    // main keep
         };
-        public const string FlagModelPath = Folder + "/Models/NeedleFlag.glb";
+        /// <summary>Animations in TowerDefenseModels.glb: legacy clips of the Runner/Cactus/Tank and NeedleFlag nodes.</summary>
+        public static string WalkClip(string enemy) => enemy + "Walk";
+        public const string FlagClip = "FlagWave";
 
         public static Transform FindOrNull(Transform root, string name) =>
             root.GetComponentsInChildren<Transform>(true).FirstOrDefault(c => c.name == name);
@@ -133,6 +146,8 @@ namespace TowerDefense.Editor
             public Transform[] cards = new Transform[3], cardSelected = new Transform[3], cardDisabled = new Transform[3];
             public Transform selectionPanel, buttonUpgrade, buttonSell, upgradeMax, upgradeDisabled, nextWave, buttonSkip, gameOver, buttonRestart;
             public Transform[] pips = new Transform[3];
+            public Transform[] stats = new Transform[4];   // TD.StatNames: hover targets for the stat tooltips
+            public Transform tooltips;                     // children in TD.TipNames order, all hidden
             public Material[] gold, lives, wave, score, upgradeCost, sell, countdown;   // digit 0 = rightmost
             public Material[][] cardCount = new Material[3][];   // built towers per card (1 digit, "n / pool size")
         }
@@ -214,8 +229,7 @@ namespace TowerDefense.Editor
 
         private static void BuildInto(UnityEngine.SceneManagement.Scene scene, bool save = true)
         {
-            foreach (var name in TD.EnemyNames)
-                EnsureLegacyAnimation($"{TD.Folder}/Models/{name}.glb");
+            ConfigureModelImport(TD.ModelsPath);
             var models = AssetDatabase.LoadAssetAtPath<GameObject>(TD.ModelsPath);
             if (!models)
                 throw new Exception($"Missing {TD.ModelsPath}; run Models~/build_towerdefense.py in Blender first.");
@@ -237,18 +251,47 @@ namespace TowerDefense.Editor
             Debug.Log($"Tower Defense scene written to {TD.ScenePath}");
         }
 
-        private static void EnsureLegacyAnimation(string path)
+        /// <summary>All models come from one glb: legacy looping clips (Animation components, as the graphs play them) and
+        /// the importer's deduplication, so identical meshes and textures become one asset (and one in the export).</summary>
+        private static void ConfigureModelImport(string path)
         {
             var importer = AssetImporter.GetAtPath(path);
             if (!importer) throw new Exception($"Missing {path}; run Models~/build_towerdefense.py in Blender first.");
             var so = new SerializedObject(importer);
             var anim = so.FindProperty("_importAnimations");
             var loop = so.FindProperty("_animationLoopTime");
-            if (anim.intValue == 1 && loop.boolValue) return;
+            var dedup = so.FindProperty("_deduplicateResources");
+            const int meshesAndTextures = (int)(UnityGLTF.DeduplicateOptions.Meshes | UnityGLTF.DeduplicateOptions.Textures);
+            if (anim.intValue == 1 && loop.boolValue && dedup.intValue == meshesAndTextures) return;
             anim.intValue = 1;   // Legacy
             loop.boolValue = true;
+            dedup.intValue = meshesAndTextures;
             so.ApplyModifiedPropertiesWithoutUndo();
             importer.SaveAndReimport();
+        }
+
+        private static AnimationClip LoadClip(string name)
+        {
+            var clip = AssetDatabase.LoadAllAssetsAtPath(TD.ModelsPath).OfType<AnimationClip>().FirstOrDefault(c => c.name == name);
+            if (!clip) throw new Exception($"{TD.ModelsPath} has no animation '{name}'; rerun Models~/build_towerdefense.py");
+            if (!clip.legacy) throw new Exception($"'{name}' is not a legacy clip (import with Animation = Legacy).");
+            return clip;
+        }
+
+        /// <summary>name / copy of template (same name: the clip's paths start with it), with an Animation component
+        /// on the new root that holds clip (not playing; the graphs start it).</summary>
+        private static GameObject AnimatedInstance(Transform template, string name, AnimationClip clip, Transform parent)
+        {
+            var root = new GameObject(name);
+            root.transform.SetParent(parent, false);
+            var model = UnityEngine.Object.Instantiate(template.gameObject, root.transform, false);
+            model.name = template.name;
+            var animation = root.AddComponent<Animation>();
+            animation.AddClip(clip, clip.name);
+            animation.clip = clip;
+            animation.playAutomatically = false;
+            animation.wrapMode = WrapMode.Loop;
+            return root;
         }
 
         #region Scene
@@ -305,7 +348,8 @@ namespace TowerDefense.Editor
         {
             var source = (GameObject)PrefabUtility.InstantiatePrefab(models);
             PrefabUtility.UnpackPrefabInstance(source, PrefabUnpackMode.Completely, InteractionMode.AutomatedAction);
-            // Blender makes names unique with .001 suffixes (Base.001 ...): strip them (no animations in this file)
+            // Blender makes names unique with .001 suffixes (Base.001 ...): strip them. The animated models (enemies,
+            // flag) have unique names, so their clips' paths still match.
             foreach (var t in source.GetComponentsInChildren<Transform>(true))
                 t.name = Regex.Replace(t.name, @"\.\d{3}$", "");
 
@@ -317,7 +361,7 @@ namespace TowerDefense.Editor
             r.mapCollider = DisabledCollider(map);
             r.portalSwirl = TD.Find(map, "PortalSwirl");
             r.portalSwirlFront = TD.FindOrNull(map, "PortalSwirlFront");
-            BuildFlags(r);
+            BuildFlags(r, source.transform);
 
             // GameManager: holds the game state graph (embedded, see TowerDefenseGraphBuilder)
             r.gameManager = new GameObject("GameManager");
@@ -335,7 +379,7 @@ namespace TowerDefense.Editor
 
             BuildTiles(r, source.transform);
             BuildTowers(r, source.transform);
-            BuildEnemies(r);
+            BuildEnemies(r, source.transform);
 
             // hover highlight + range ring
             r.highlight = TD.Find(source.transform, "TileHighlight");
@@ -356,31 +400,21 @@ namespace TowerDefense.Editor
             return r;
         }
 
-        /// <summary>Needle flags on the keep: NeedleFlag.glb instances (legacy Animation, played by the GameManager).</summary>
-        private static void BuildFlags(Refs r)
+        /// <summary>Needle flags on the keep: copies of the NeedleFlag model (legacy Animation, played by the GameManager).</summary>
+        private static void BuildFlags(Refs r, Transform source)
         {
             if (TD.FlagSpots.Length == 0)
                 return;
-            EnsureLegacyAnimation(TD.FlagModelPath);
-            var asset = AssetDatabase.LoadAssetAtPath<GameObject>(TD.FlagModelPath);
+            var template = TD.Find(source, "NeedleFlag");
+            var clip = LoadClip(TD.FlagClip);
             var group = new GameObject("KeepFlags").transform;
             group.SetParent(r.root, false);
             for (int i = 0; i < TD.FlagSpots.Length; i++)
             {
-                var go = (GameObject)PrefabUtility.InstantiatePrefab(asset);
-                PrefabUtility.UnpackPrefabInstance(go, PrefabUnpackMode.Completely, InteractionMode.AutomatedAction);
-                go.name = "NeedleFlag_" + i;
-                go.transform.SetParent(group, false);
+                var go = AnimatedInstance(template, "NeedleFlag_" + i, clip, group);
                 go.transform.localPosition = TD.FlagSpots[i].position;
                 go.transform.localRotation = Quaternion.Euler(0f, TD.FlagSpots[i].yaw, 0f);
-                var animation = go.GetComponent<Animation>();
-                if (!animation || animation.GetClipCount() == 0)
-                    throw new Exception("NeedleFlag.glb has no legacy animation clip (import with Animation = Legacy).");
-                if (!animation.clip)
-                    foreach (AnimationState state in animation) { animation.clip = state.clip; break; }
-                animation.playAutomatically = false;
-                animation.wrapMode = WrapMode.Loop;
-                r.flags.Add(animation);
+                r.flags.Add(go.GetComponent<Animation>());
             }
         }
 
@@ -485,21 +519,19 @@ namespace TowerDefense.Editor
             }
         }
 
-        private static void BuildEnemies(Refs r)
+        private static void BuildEnemies(Refs r, Transform source)
         {
             r.enemies = new GameObject("Enemies").transform;
             r.enemies.SetParent(r.root, false);
             for (int kind = 0; kind < 3; kind++)
             {
                 var name = TD.EnemyNames[kind];
-                var asset = AssetDatabase.LoadAssetAtPath<GameObject>($"{TD.Folder}/Models/{name}.glb");
+                var template = TD.Find(source, name);
+                var clip = LoadClip(TD.WalkClip(name));
                 for (int i = 0; i < TD.EnemyPool[kind]; i++)
                 {
-                    var go = (GameObject)PrefabUtility.InstantiatePrefab(asset);
-                    PrefabUtility.UnpackPrefabInstance(go, PrefabUnpackMode.Completely, InteractionMode.AutomatedAction);
-                    go.name = $"{name}_{i}";
+                    var go = AnimatedInstance(template, $"{name}_{i}", clip, r.enemies);
                     var t = go.transform;
-                    t.SetParent(r.enemies, false);
                     t.localPosition = new Vector3(0f, TD.ParkY, 0f);
                     // root (Animation) / <name> / [<name>Turn, <name>HpBar / [HpBack, HpFillPivot], <name>Fire]
                     var inner = t.GetChild(0);
@@ -518,12 +550,6 @@ namespace TowerDefense.Editor
                     fireRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
                     fireRenderer.receiveShadows = false;
                     DisabledCollider(fire);
-                    var animation = go.GetComponent<Animation>();
-                    if (!animation || !animation.GetClip("Walk"))
-                        throw new Exception($"{name}.glb has no legacy Walk clip (import with Animation = Legacy).");
-                    animation.clip = animation.GetClip("Walk");
-                    animation.playAutomatically = false;
-                    animation.wrapMode = WrapMode.Loop;
                 }
             }
         }
@@ -582,6 +608,26 @@ namespace TowerDefense.Editor
             r.gameOver.gameObject.SetActive(false);
             r.upgradeMax.gameObject.SetActive(false);
             r.upgradeDisabled.gameObject.SetActive(false);
+
+            // tooltips: hovering a stat plate, a card or a button shows one (GameManager ShowTip / HideTip).
+            // Hidden at start (exported unselectable + unhoverable); the disabled collider is the target that keeps a
+            // shown tooltip from catching hover, which would hide it again.
+            for (int k = 0; k < TD.StatNames.Length; k++)
+            {
+                r.stats[k] = TD.Find(r.hud, TD.StatNames[k]);
+                AddColliders(r.stats[k]);   // Unity needs colliders for pointer enter / exit
+            }
+            r.tooltips = TD.Find(r.hud, "Tooltips");
+            for (int k = 0; k < TD.TipNames.Length; k++)
+            {
+                var tip = r.tooltips.Cast<Transform>().FirstOrDefault(c => c.name == TD.TipNames[k])
+                          ?? throw new Exception($"Tooltip '{TD.TipNames[k]}' missing; rerun Models~/build_towerdefense.py");
+                tip.SetSiblingIndex(k);
+                tip.gameObject.SetActive(false);
+                DisabledCollider(tip);
+            }
+            if (r.tooltips.childCount != TD.TipNames.Length)
+                throw new Exception("Hud/Tooltips has tooltips that TD.TipNames does not know");
         }
 
         private static Collider DisabledCollider(Transform t)
@@ -620,6 +666,18 @@ namespace TowerDefense.Editor
                         });
                         continue;
                     }
+                    if (m.name.StartsWith("HudFont_"))
+                    {
+                        // the font atlas (glyph quads): unlit, alpha blended, tinted with the colour in the name
+                        if (!converted.TryGetValue(m, out var font))
+                        {
+                            if (!ColorUtility.TryParseHtmlString("#" + m.name.Substring("HudFont_".Length), out var tint))
+                                throw new Exception($"Font material '{m.name}' has no colour in its name");
+                            converted[m] = font = SaveFontMaterial(m.name, m.GetTexture("baseColorTexture"), tint);
+                        }
+                        materials[i] = font;
+                        continue;
+                    }
                     if (m.name == "HudDisabled") continue;   // transparent overlay: keep the imported blend material
                     if (!converted.TryGetValue(m, out var unlit))
                     {
@@ -646,6 +704,27 @@ namespace TowerDefense.Editor
                 if (System.IO.Path.GetFileName(path).StartsWith("Hud_") && !used.Contains(path))
                     AssetDatabase.DeleteAsset(path);
             }
+        }
+
+        /// <summary>UnityGLTF's unlit transparent shader: exports as KHR_materials_unlit, alphaMode BLEND, tint as factor.</summary>
+        private static Material SaveFontMaterial(string name, Texture atlas, Color tint)
+        {
+            var map = new UnityGLTF.UnlitGraphMap { BaseColorTexture = atlas, BaseColorFactor = tint, AlphaMode = GLTF.Schema.AlphaMode.BLEND };
+            var path = $"{TD.MaterialFolder}/{name}.mat";
+            var material = AssetDatabase.LoadAssetAtPath<Material>(path);
+            if (!material)
+            {
+                material = map.Material;
+                material.name = name;
+                AssetDatabase.CreateAsset(material, path);
+            }
+            else
+            {
+                material.shader = map.Material.shader;
+                material.CopyPropertiesFromMaterial(map.Material);
+                EditorUtility.SetDirty(material);
+            }
+            return material;
         }
 
         private static Material[] Digits(Transform hud, string name, int count)

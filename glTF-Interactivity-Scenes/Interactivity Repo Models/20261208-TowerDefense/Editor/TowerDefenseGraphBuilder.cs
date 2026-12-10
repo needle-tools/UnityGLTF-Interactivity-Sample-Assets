@@ -523,6 +523,8 @@ namespace TowerDefense.Editor
             g.Declare("selLevel", 1);
             g.Declare("selSpent", 0);
             g.Declare("foundTower", -1);
+            g.Declare("tip", -1);           // shown tooltip (child of Hud/Tooltips, TD.TipNames order; -1 none)
+            g.Declare("tipFrom", -1);       // the hovered HUD element that showed it (its TD.Tip* constant)
 
             ValueOutput Static(Transform t) => g.Literal(t);
             ValueOutput Kind3(ValueOutput kind, float a, float b, float c) =>
@@ -540,7 +542,11 @@ namespace TowerDefense.Editor
             // built0..2 += delta for the tower kind given
             IUnit CountBuilt(ValueOutput kind, int delta) => g.SetMany(Enumerable.Range(0, 3)
                 .Select(k => ("built" + k, Add("built" + k, g.Select(g.Eq(kind, g.I(k)), g.I(delta), g.I(0))))).ToArray());
-            TriggerCustomEvent Self(string name) => g.Send(null, name);
+            TriggerCustomEvent Self(string name, params ValueOutput[] args) => g.Send(null, name, args);
+            // the upgrade button's tooltip: the selected tower's next level (or fully upgraded)
+            ValueOutput UpgradeTip() => g.Select(g.GreaterOrEqual(g.Get("selLevel"), 3), g.I(TD.TipUpgradeMax),
+                g.IAdd(g.IAdd(g.GenericMul(g.Get("selKind"), g.I(2)), g.Get("selLevel")), TD.TipUpgrade - 1));
+            ValueOutput Tooltip(ValueOutput index) => g.Child(Static(r.tooltips), index);
             ValueOutput RingY(ValueOutput position) => g.Vec3Add(position, g.Literal(Vector3.up * 0.12f));
 
             // ---------------- Start / Restart ----------------
@@ -907,6 +913,19 @@ namespace TowerDefense.Editor
             GraphBuilder.Flow(gridChanged.ifTrue, showTiles.enter);
             g.Chain(showTiles.body, g.SetM(typeof(Renderer), nameof(Renderer.enabled), g.Child(Static(r.tiles), showTiles.currentIndex), wantGrid));
             g.Chain(showTiles.exit, g.Set("gridShown", wantGrid));
+            // tooltips of buttons that were just hidden go with them (a hidden element may never report the pointer
+            // leaving); the upgrade tooltip follows the selected tower's level
+            var tipFrom = g.Get("tipFrom");
+            var tipGone = g.Add(new If());
+            GraphBuilder.Value(g.Or(
+                g.And(g.Or(g.Eq(tipFrom, g.I(TD.TipUpgrade)), g.Eq(tipFrom, g.I(TD.TipSell))), g.Less(g.Get("selTower"), g.I(0))),
+                g.And(g.Eq(tipFrom, g.I(TD.TipSkip)), g.Not(g.Eq(g.Get("state"), g.I(0))))), tipGone.condition);
+            steps.Add(tipGone.enter);
+            g.Chain(tipGone.ifTrue, Self("HideTip", tipFrom));
+            var tipUpgrade = g.Add(new If());
+            GraphBuilder.Value(g.And(g.Eq(tipFrom, g.I(TD.TipUpgrade)), g.GreaterOrEqual(g.Get("selTower"), 0)), tipUpgrade.condition);
+            steps.Add(tipUpgrade.enter);
+            g.Chain(tipUpgrade.ifTrue, Self("ShowTip", UpgradeTip(), g.I(TD.TipUpgrade)));
             g.FanOut(refresh.trigger, steps);
 
             g.Row(5400f);
@@ -914,6 +933,43 @@ namespace TowerDefense.Editor
             steps = new List<ControlInput>();
             Number(r.countdown, () => g.CeilToInt(g.Get("countdown")));
             g.FanOut(refreshCountdown.trigger, steps);
+
+            // ---------------- Tooltips ----------------
+            // ShowTip(tooltip index, source): one tooltip at a time, shown while its HUD element is hovered.
+            // HideTip(source) only hides the tooltip that source showed: leaving one element and entering the next can
+            // arrive in either order.
+            g.Row(5700f);
+            var showTip = g.Receive("ShowTip", 2);
+            var showSeq = g.Sequence(2);
+            GraphBuilder.Flow(showTip.trigger, showSeq.enter);
+            var hadTip = g.If(showSeq.multiOutputs[0], g.GreaterOrEqual(g.Get("tip"), 0));
+            g.Chain(hadTip.ifTrue, g.SetActive(Tooltip(g.Get("tip")), g.B(false)));
+            g.Chain(showSeq.multiOutputs[1],
+                g.SetMany(new[] { ("tip", g.Arg(showTip, 0)), ("tipFrom", g.Arg(showTip, 1)) }),
+                g.SetActive(Tooltip(g.Arg(showTip, 0)), g.B(true)),
+                // SetActive(true) makes it hoverable again: over the pointer it would end the hover that shows it
+                g.Unselectable(Tooltip(g.Arg(showTip, 0))));
+
+            g.Row(5900f);
+            var hideTip = g.Receive("HideTip", 1);
+            var hideNow = g.If(hideTip.trigger, g.And(g.Eq(g.Get("tipFrom"), g.Arg(hideTip, 0)), g.GreaterOrEqual(g.Get("tip"), 0)));
+            g.Chain(hideNow.ifTrue,
+                g.SetActive(Tooltip(g.Get("tip")), g.B(false)),
+                g.SetMany(new[] { ("tip", g.I(-1)), ("tipFrom", g.I(-1)) }));
+
+            g.Row(6100f);
+            void Hover(GameObject source, int from, ValueOutput tip)
+            {
+                g.Chain(g.OnHover(source).trigger, Self("ShowTip", tip, g.I(from)));
+                g.Chain(g.OnUnhover(source).trigger, Self("HideTip", g.I(from)));
+            }
+            for (int k = 0; k < TD.StatNames.Length; k++)
+                Hover(r.stats[k].gameObject, TD.TipStats + k, g.I(TD.TipStats + k));
+            for (int k = 0; k < 3; k++)
+                Hover(r.cards[k].gameObject, TD.TipCards + k, g.I(TD.TipCards + k));
+            Hover(r.buttonUpgrade.gameObject, TD.TipUpgrade, UpgradeTip());
+            Hover(r.buttonSell.gameObject, TD.TipSell, g.I(TD.TipSell));
+            Hover(r.buttonSkip.gameObject, TD.TipSkip, g.I(TD.TipSkip));
             return g.graph;
         }
 
@@ -1096,6 +1152,21 @@ namespace TowerDefense.Editor
         }
 
         public OnPointerClick OnClickSelf() => Add(new OnPointerClick());
+
+        /// <summary>Pointer enters / leaves <paramref name="target"/> or its children (event/onHoverIn / onHoverOut).</summary>
+        public OnPointerEnter OnHover(GameObject target)
+        {
+            var unit = Add(new OnPointerEnter());
+            unit.target.SetDefaultValue(target);
+            return unit;
+        }
+
+        public OnPointerExit OnUnhover(GameObject target)
+        {
+            var unit = Add(new OnPointerExit());
+            unit.target.SetDefaultValue(target);
+            return unit;
+        }
 
         // ---- subgraph ports ----
 

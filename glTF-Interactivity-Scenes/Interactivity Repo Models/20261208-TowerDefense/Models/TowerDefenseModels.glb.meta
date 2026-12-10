@@ -10,7 +10,7 @@ ScriptedImporter:
   script: {fileID: 11500000, guid: 804e1ce4c496647cfa3f1a1134187c71, type: 3}
   _removeEmptyRootObjects: 1
   _scaleFactor: 1
-  _deduplicateResources: 0
+  _deduplicateResources: 3
   _maximumLod: 300
   _readWriteEnabled: 1
   _generateColliders: 0
@@ -24,7 +24,7 @@ ScriptedImporter:
   _importNormals: 0
   _importTangents: 0
   _importCamera: 2
-  _importAnimations: 2
+  _importAnimations: 1
   _mecanimHumanoidFlip: 0
   _mecanimHumanoidClips: 0
   _nonHumanoidRootNodeName: 
@@ -39,7 +39,19 @@ ScriptedImporter:
   _useSceneNameIdentifier: 1
   _textureCompression: -50
   optimizeGameObjects: 0
-  animations: []
+  animations:
+  - name: RunnerWalk
+    loopTime: 1
+    loopPose: 0
+  - name: TankWalk
+    loopTime: 1
+    loopPose: 0
+  - name: CactusWalk
+    loopTime: 1
+    loopPose: 0
+  - name: FlagWave
+    loopTime: 1
+    loopPose: 0
   remapsInFile:
     materials: []
     textures: []
